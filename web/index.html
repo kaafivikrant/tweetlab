@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>TweetLab</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">T</div>
+      <div class="brandtext">
+        <strong>TweetLab</strong>
+        <span id="handleLine">loading…</span>
+      </div>
+    </div>
+    <nav id="tabs" aria-label="Sections">
+      <button class="tab" data-tab="planner" type="button">Planner</button>
+      <button class="tab" data-tab="write" type="button">Write</button>
+      <button class="tab" data-tab="posts" type="button">Posts</button>
+      <button class="tab" data-tab="experiences" type="button">Experiences</button>
+      <button class="tab" data-tab="setup" type="button">Setup</button>
+    </nav>
+    <div class="topstatus">
+      <span id="badgeAuto" class="badge ghost">…</span>
+      <span id="badgeNext" class="badge ghost">…</span>
+    </div>
+  </header>
+
+  <main id="view">
+    <div class="loading">Loading TweetLab…</div>
+  </main>
+
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <noscript><div class="alert danger" style="margin:24px">TweetLab needs JavaScript enabled.</div></noscript>
+  <script src="/static/app.js"></script>
+</body>
+</html>
