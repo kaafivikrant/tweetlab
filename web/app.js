@@ -29,6 +29,9 @@ const S = {
   formulaKey: null,
   expForm: null,
   threadOpen: false,
+  editorBaseline: null,
+  expPromptKind: 'notes',
+  expPromptKinds: null,
 };
 
 /* ---------- tiny utilities ---------- */
@@ -219,7 +222,7 @@ async function refreshOverview() {
   const ov = await api('/api/overview');
   S.overview = ov;
   const handleLine = $('#handleLine');
-  if (handleLine) handleLine.textContent = ov.account.handle + ' · ' + ov.tz;
+  if (handleLine) handleLine.textContent = ov.account.configured ? ov.account.handle + ' · ' + ov.tz : 'Set up your account';
   const auto = $('#badgeAuto');
   if (auto) {
     auto.textContent = ov.settings.autopost ? 'Autopost ON' : 'Autopost OFF';
@@ -383,8 +386,20 @@ function blankEditor() {
   };
 }
 
+function editorFingerprint(ed) {
+  return JSON.stringify({
+    text: ed.text || '',
+    pillar: ed.pillar || '',
+    format: ed.format || '',
+    quote_of: ed.quote_of ? Number(ed.quote_of) : null,
+    scheduled_at: ed.scheduled_at || null,
+    images: Array.isArray(ed.images) ? ed.images : [],
+    reply_to: String(ed.reply_to || '').trim(),
+  });
+}
+
 function editorFromPost(p) {
-  return {
+  const ed = {
     id: p.id, text: p.text, pillar: p.pillar, format: p.format, quote_of: p.quote_of || null,
     scheduled_at: p.scheduled_at || null, status: p.status, error: p.error || null, url: p.url || null,
     experience_id: p.experience_id || null, experience_title: p.experience_title || null,
@@ -394,6 +409,8 @@ function editorFromPost(p) {
     reply_to: p.reply_to_url || p.reply_to_id || '',
     parts: null,
   };
+  S.editorBaseline = editorFingerprint(ed);
+  return ed;
 }
 
 function syncFromDom() {
@@ -595,7 +612,7 @@ function renderWrite() {
           </label>
           <div class="editor-actions">${actions.join('')}</div>
         </div>
-        <p class="hint">Set a time and hit Schedule. The Pi runner posts it within a minute when autopost is on. Clear the time and save to unschedule. “Open on X” copies the text (and opens the composer) for manual posting; then use “Mark posted”. The preview on the right shows exactly how the post will look on X. Paste an image or a link in the text, or attach images above. Reply to a posted tweet with its link or id.</p>
+        <p class="hint">Set a time and hit Schedule. The runner posts it within a minute when autopost is on. Clear the time and save to unschedule. “Open on X” copies the text (and opens the composer) for manual posting; then use “Mark posted”. The preview on the right shows exactly how the post will look on X. Paste an image or a link in the text, or attach images above. Reply to a posted tweet with its link or id.</p>
       </section>
       <aside id="writeRight">${rightPanelHtml()}</aside>
     </div>
@@ -801,11 +818,22 @@ async function quickSlot(pillar, time) {
 async function editorPostNow() {
   if (!S.editor) return;
   if (S.editor.status === 'posted') { toast('Already posted.', 'warn'); return; }
+  syncFromDom();
+  const baseline = S.editorBaseline;
+  const wasScheduled = S.editor.status === 'scheduled';
+  // A saved scheduled post with no edits was already approved when scheduled.
+  // Drafts, new posts, and any edits ask for confirmation before going to X.
+  const cleanScheduled = !!(S.editor.id && wasScheduled && baseline && editorFingerprint(S.editor) === baseline);
   const p = await persistEditor({ rerender: false });
   if (!p) return;
   if (p.status === 'posted') return;
-  const preview = p.text.length > 180 ? p.text.slice(0, 177) + '…' : p.text;
-  if (!confirm('Post this now to X?\n\n' + preview)) { renderWrite(); return; }
+  if (!cleanScheduled) {
+    const preview = p.text.length > 180 ? p.text.slice(0, 177) + '…' : p.text;
+    const question = (S.editor && S.editor.id && baseline && wasScheduled)
+      ? 'You edited this scheduled post. Post the edited version now to X?'
+      : 'Post this now to X?';
+    if (!confirm(question + '\n\n' + preview)) { renderWrite(); return; }
+  }
   try {
     const res = await api('/api/posts/' + p.id + '/post-now', { method: 'POST', body: {} });
     S.editor = editorFromPost(res.post);
@@ -1123,8 +1151,11 @@ async function newPost(opts = {}) {
 async function postNow(id) {
   const p = findPost(id);
   if (!p) { toast('Post not found — refresh the list.', 'err'); return; }
-  const preview = p.text.length > 180 ? p.text.slice(0, 177) + '…' : p.text;
-  if (!confirm('Post this now to X?\n\n' + preview)) return;
+  // Scheduled posts were approved when they were scheduled; drafts and failed posts ask first.
+  if (p.status !== 'scheduled') {
+    const preview = p.text.length > 180 ? p.text.slice(0, 177) + '…' : p.text;
+    if (!confirm('Post this now to X?\n\n' + preview)) return;
+  }
   try {
     const res = await api('/api/posts/' + id + '/post-now', { method: 'POST', body: {} });
     toast('Posted' + (res.post.url ? ': ' + res.post.url : '.'), 'ok');
@@ -1327,13 +1358,46 @@ function promptModalHtml(title, p, sub) {
   `;
 }
 
+async function fetchExperiencePrompt(kind) {
+  const res = await api('/api/experience-prompt?kind=' + encodeURIComponent(kind || 'notes'));
+  S.expPromptKinds = res.kinds || S.expPromptKinds || [];
+  S.expPromptKind = res.kind || kind || 'notes';
+  S.expPrompt = res.prompt || '';
+  return res;
+}
+
+function expPromptModalHtml() {
+  const kinds = S.expPromptKinds || [];
+  const chips = kinds.map(k => `<button type="button" class="btn small ${k.key === S.expPromptKind ? 'active' : ''}" data-action="pick-exp-prompt" data-kind="${esc(k.key)}">${esc(k.label)}</button>`).join('');
+  const cur = kinds.find(k => k.key === S.expPromptKind) || {};
+  return `
+    <div class="expkinds" role="group" aria-label="Experience kind">${chips}</div>
+    <p class="sub muted" id="expPromptHint">${esc(cur.hint || '')}</p>
+    <p class="sub muted">Copy this into any chat, then paste your notes (or for a link kind, the URL and your take) after it. If the chat can reach TweetLab, it POSTs the experience itself with every field filled. Otherwise it returns JSON for “Import JSON”. It never posts to X.</p>
+    <pre class="fpreview promptbox" id="expPromptText">${esc(S.expPrompt || '')}</pre>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-action="close-modal">Close</button>
+      <button class="btn primary" type="button" data-action="copy-exp-prompt">Copy prompt</button>
+    </div>
+  `;
+}
+
 async function openExperiencePrompt() {
   try {
-    if (!S.expPrompt) S.expPrompt = (await api('/api/experience-prompt')).prompt;
+    await fetchExperiencePrompt(S.expPromptKind || 'notes');
   } catch (e) { toast(e.message, 'err'); return; }
-  const p = S.expPrompt || '';
-  showModal('Experience prompt — works in any chat', promptModalHtml('Experience prompt — works in any chat', p,
-    'Copy this into any chat. If the chat can reach TweetLab (agentic chat, terminal, Hermes on the Mac/Pi), it will POST the experience into TweetLab itself, all fields filled. If it cannot reach localhost, it will return JSON. Use “Import JSON”. It never posts to X. The same prompt is saved on the Desktop as TweetLab-Experience-Prompt.md.'));
+  showModal('Experience prompt — works in any chat', expPromptModalHtml());
+}
+
+async function pickExpPromptKind(kind) {
+  try {
+    await fetchExperiencePrompt(kind);
+  } catch (e) { toast(e.message, 'err'); return; }
+  $$('#modalRoot [data-action="pick-exp-prompt"]').forEach(b => b.classList.toggle('active', b.dataset.kind === S.expPromptKind));
+  const pre = $('#expPromptText'); if (pre) pre.textContent = S.expPrompt || '';
+  const cur = (S.expPromptKinds || []).find(k => k.key === S.expPromptKind);
+  const hint = $('#expPromptHint'); if (hint && cur) hint.textContent = cur.hint || '';
+  pre && (pre.scrollTop = 0);
 }
 
 async function copyUpdatePrompt(id) {
@@ -1354,7 +1418,7 @@ async function copyUpdatePrompt(id) {
 async function copyExpPrompt() {
   let text = S.expPrompt;
   if (!text) {
-    try { text = S.expPrompt = (await api('/api/experience-prompt')).prompt; } catch (e) { toast(e.message, 'err'); return; }
+    try { await fetchExperiencePrompt(S.expPromptKind || 'notes'); text = S.expPrompt; } catch (e) { toast(e.message, 'err'); return; }
   }
   const ok = await copyText(text);
   toast(ok ? 'Prompt copied. Paste it into any chat.' : 'Copy failed. Select the prompt text and copy it manually.', ok ? 'ok' : 'err');
@@ -1469,13 +1533,21 @@ async function renderSetup() {
     `<li><span class="slot-time">${esc(s.time)}</span>${pill(s.pillar)}<span class="muted">${esc(ov.pillars[s.pillar].hint)}</span></li>`
   ).join('') + `<li><span class="slot-time">${esc(ov.long_slot.time)}</span><span class="chip fmt-long">Long post</span><span class="muted">Sundays — weekly write-up that quote posts can reference.</span></li>`;
   view.innerHTML = `
-    <div class="pagehead"><div><h1>Setup</h1><p class="sub">The server and scheduler run on the Raspberry Pi. This page talks to it through the Mac's SSH tunnel.</p></div></div>
+    ${a.configured ? '' : '<div class="alert warn"><strong>Welcome to TweetLab.</strong> First, tell TweetLab which X account this is. Your name and handle are stored only in your local database.</div>'}
+    <div class="pagehead"><div><h1>Setup</h1><p class="sub">Account identity, automation, and how the server runs.</p></div></div>
     <div class="setupgrid">
       <section class="panel">
-        <h2>Account</h2>
-        <p>${a.ready ? '<span class="statusbadge posted">ready</span> Session cookie loaded from Dia via tweetkit-x.' : `<span class="statusbadge failed">not ready</span> ${esc(a.error || 'Session cookie missing.')}`}</p>
-        <p class="muted">${esc(a.handle)} · ${esc(a.name)} · user id ${esc(a.user_id || '—')}</p>
-        <p class="hint">Posting uses tweetkit-x with your logged-in browser session (free, unofficial). No API key, no per-post billing. Low volume, own account only.</p>
+        <h2>Your account</h2>
+        <label class="field"><span>Display name</span><input type="text" id="setName" maxlength="60" value="${esc(st.account_name || '')}" placeholder="e.g. Your Name"></label>
+        <label class="field"><span>X handle</span><input type="text" id="setHandle" maxlength="16" value="${esc(st.account_handle || '')}" placeholder="@yourhandle"></label>
+        <p class="hint">Used on the X preview card and in the header. Nothing is sent anywhere.</p>
+        <button class="btn primary" type="button" data-action="save-account">Save account</button>
+      </section>
+      <section class="panel">
+        <h2>Session</h2>
+        <p>${a.ready ? '<span class="statusbadge posted">ready</span> X session cookie loaded via tweetkit-x.' : `<span class="statusbadge failed">not ready</span> ${esc(a.error || 'Session cookie missing.')}`}</p>
+        <p class="muted">${a.configured ? esc(a.handle) : '@you'} · ${esc(a.name)} · user id ${esc(a.user_id || '—')}</p>
+        <p class="hint">Posting uses <code>tweetkit-x</code> with your logged-in browser session (free, unofficial). Export your X session cookie to <code>~/.config/tweetkit/cookie.txt</code> (or set <code>TWEETLAB_COOKIE</code>). No API key, no per-post billing. Low volume, own account only.</p>
       </section>
       <section class="panel">
         <h2>Automation</h2>
@@ -1487,35 +1559,31 @@ async function renderSetup() {
       <section class="panel">
         <h2>Daily slots (${esc(ov.tz)})</h2>
         <ul class="slotlist">${slotRows}</ul>
-        <p class="hint">Mirrors the 10:00 / 14:00 / 16:00 UTC windows from the account studies. Three posts/day max; fewer is fine.</p>
+        <p class="hint">Three posts/day max; fewer is fine. Edit the slot times and pillar hints in <code>core.py</code>.</p>
       </section>
       <section class="panel">
         <h2>Scheduler</h2>
-        <p class="muted">Runs on the Raspberry Pi (<code>nimbo@192.168.1.30</code>): systemd <code>tweetlab-web.service</code> serves <code>http://127.0.0.1:8787</code> (LAN-only) and <code>tweetlab-runner.timer</code> calls <code>tweetlab publish-due</code> every minute. The Mac mini only keeps an SSH tunnel so <code>http://127.0.0.1:8787</code> and <code>tweetlab</code> work locally — the Pi posts even when the Mac is off.</p>
+        <p class="muted">Run the server wherever it should live. <code>tweetlab-web.service</code>-style systemd unit serves <code>http://127.0.0.1:8787</code> (localhost only) and a timer calls <code>tweetlab publish-due</code> every minute. The UI has no login: never expose port 8787 publicly; use SSH, a private tunnel, or a VPN for remote access.</p>
         <div class="row actions"><button class="btn" type="button" data-action="run-due">Run due now</button><button class="btn" type="button" data-action="reload-overview">Refresh</button></div>
         <h3>Recent activity</h3>
         <pre class="activity">${esc((ov.activity || []).join('\n') || 'No activity yet.')}</pre>
       </section>
       <section class="panel wide">
         <h2>Terminal &amp; SSH</h2>
-        <pre class="codeblock"># On the Mac mini (tweetlab CLI + UI are proxied to the Pi)
-tlab                         # open http://127.0.0.1:8787 in the browser
-tweetlab status              # account, autopost, counts, next posts
-tweetlab exp prompt          # copy-paste prompt for any chat → new experience
-tweetlab exp add -f exp.json # import a fenced/raw JSON experience
-tweetlab next                # next scheduled posts
-tweetlab plan --apply        # auto-fill empty slots with matching drafts
-tweetlab publish-due --dry-run
+        <pre class="codeblock"># Basic commands (from the project folder)
+python3 app.py serve          # web UI on http://127.0.0.1:8787
+python3 app.py status         # account, autopost, counts, next posts
+python3 app.py exp prompt     # copy-paste prompt for any chat → new experience
+python3 app.py exp add -f exp.json # import a fenced/raw JSON experience
+python3 app.py publish-due --dry-run
 
-# On the Pi itself (the always-on host: code in ~/tweetlab, DB in ~/.config/tweetkit)
-ssh nimbo@192.168.1.30
-tweetlab status
+# Always-on host with systemd
 sudo systemctl status tweetlab-web tweetlab-runner.timer
 tail -n 50 ~/.local/state/tweetlab-runner.log ~/.local/state/tweetlab-web.err.log
 
-# From another computer on the LAN (SSH tunnel, then open http://127.0.0.1:8787)
-ssh -N -L 8787:127.0.0.1:8787 nimbo@192.168.1.30</pre>
-        <p class="hint">Aliases live in ~/.zshrc under “TweetLab”. The UI has no login yet, so never expose port 8787 publicly; use SSH or a private tunnel/VPN. Access from outside the LAN (Tailscale/Cloudflare Tunnel) needs a one-time login and is not set up yet.</p>
+# From another computer (SSH tunnel, then open http://127.0.0.1:8787)
+ssh -N -L 8787:127.0.0.1:8787 &lt;user&gt;@&lt;host&gt;</pre>
+        <p class="hint">The app has no login, so keep it on localhost or behind a private tunnel/VPN. See README.md for install, systemd/launchd units, and environment variables.</p>
       </section>
       <section class="panel wide">
         <h2>Data</h2>
@@ -1523,6 +1591,16 @@ ssh -N -L 8787:127.0.0.1:8787 nimbo@192.168.1.30</pre>
       </section>
     </div>
   `;
+}
+
+async function saveAccount() {
+  const name = $('#setName').value.trim();
+  const handle = $('#setHandle').value.trim();
+  try {
+    await api('/api/settings', { method: 'PUT', body: { account_name: name, account_handle: handle } });
+    toast('Account saved.', 'ok');
+    await renderSetup();
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 async function saveSettings() {
@@ -1653,6 +1731,7 @@ document.addEventListener('click', async (ev) => {
       case 'formula-to-editor': await formulaToEditor(); break;
       case 'new-experience': S.expForm = blankExperience(); await renderExperiences(); break;
       case 'exp-prompt': await openExperiencePrompt(); break;
+      case 'pick-exp-prompt': await pickExpPromptKind(el.dataset.kind || 'notes'); break;
       case 'copy-exp-prompt': await copyExpPrompt(); break;
       case 'exp-import': openExperienceImport(); break;
       case 'import-exp-save': await importExperience(); break;
@@ -1662,6 +1741,7 @@ document.addEventListener('click', async (ev) => {
       case 'delete-experience': await deleteExperience(id); break;
       case 'gen-save': await saveGeneratedDrafts(); break;
       case 'save-settings': await saveSettings(); break;
+      case 'save-account': await saveAccount(); break;
       case 'run-due': await runDueNow(); break;
       case 'reload-overview': await renderSetup(); break;
       default: break;
@@ -1805,7 +1885,8 @@ async function init() {
     return;
   }
   const h = (location.hash || '').replace('#', '');
-  S.tab = TABS.includes(h) ? h : 'planner';
+  // First run: nothing configured yet — take the user straight to Setup.
+  S.tab = TABS.includes(h) ? h : (ov.account.configured ? 'planner' : 'setup');
   updateTabs();
   await go(S.tab);
 }

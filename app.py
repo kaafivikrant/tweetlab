@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """TweetLab app: localhost UI server, JSON API and CLI.
 
-  tweetlab serve [--port 8787]        run the web UI (Pi: systemd tweetlab-web.service)
-  tweetlab publish-due [--dry-run]    post due scheduled items (launchd runner)
+  tweetlab serve [--port 8787]        run the web UI
+  tweetlab publish-due [--dry-run]    post due scheduled items
   tweetlab plan [--days 15] [--apply] preview / auto-fill the 15-day planner
   tweetlab add "text" [--pillar P] [--at "YYYY-MM-DD HH:MM"] [--format F]
   tweetlab list [--all] [--status S]
@@ -177,7 +177,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/experiences":
                 return 200, {"experiences": core.list_experiences(conn)}
             if path == "/api/experience-prompt":
-                return 200, {"prompt": core.EXPERIENCE_PROMPT}
+                kind = (query.get("kind") or "notes").strip().lower()
+                return 200, {"prompt": core.experience_prompt(kind), "kind": kind,
+                             "kinds": [{"key": k["key"], "label": k["label"], "hint": k["hint"]} for k in core.EXPERIENCE_PROMPT_KINDS]}
             m = re.fullmatch(r"/api/posts/(\d+)", path)
             if m:
                 return 200, {"post": core.get_post(conn, int(m.group(1)))}
@@ -346,7 +348,7 @@ def cmd_status(args):
     if not acct.get("ready") and acct.get("error"):
         print("              %s" % acct["error"])
     st = ov["settings"]
-    print("  web UI    : http://127.0.0.1:8787  (systemd tweetlab-web on the Pi)")
+    print("  web UI    : http://127.0.0.1:8787")
     print("  autopost  : %s   max/day: %s" % ("ON" if st["autopost"] else "OFF", st["max_per_day"]))
     c = ov["counts"]
     print("  posts     : %d draft, %d scheduled, %d posted, %d failed   (due now: %d)"
@@ -506,7 +508,11 @@ def cmd_reschedule(args):
 
 
 def cmd_exp_prompt(args):
-    print(core.EXPERIENCE_PROMPT)
+    try:
+        print(core.experience_prompt(getattr(args, "kind", None) or "notes"))
+    except core.ApiError as e:
+        print("tweetlab exp prompt: %s" % e, file=sys.stderr)
+        return 2
     return 0
 
 
@@ -710,6 +716,8 @@ def build_parser():
     p = sub.add_parser("exp", help="experiences: print the chat prompt, import JSON, list")
     esub = p.add_subparsers(dest="exp_cmd", required=True)
     q = esub.add_parser("prompt", help="print the copy-paste prompt for any chat")
+    q.add_argument("kind", nargs="?", default="notes", choices=list(core._EXPERIENCE_PROMPT_KEYS),
+                   help="notes (default), blog, x, or reddit")
     q.set_defaults(func=cmd_exp_prompt)
     q = esub.add_parser("add", help="create a new experience from JSON (stdin or -f FILE)")
     q.add_argument("-f", "--file", help="read the JSON from this file instead of stdin")

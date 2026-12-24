@@ -456,7 +456,7 @@ class PublishTests(Base):
 
     def test_mark_posted_manual_unlocks_quote(self):
         parent = core.create_post(self.conn, {"text": "I posted this by hand.", "pillar": "build"})
-        done = core.mark_posted(self.conn, parent["id"], "https://x.com/kaafivikrant/status/1234567890123456789?s=20")
+        done = core.mark_posted(self.conn, parent["id"], "https://x.com/someone/status/1234567890123456789?s=20")
         self.assertEqual(done["status"], "posted")
         self.assertEqual(done["posted_via"], "manual")
         self.assertEqual(done["tweet_id"], "1234567890123456789")
@@ -789,9 +789,23 @@ class ExperienceImportTests(Base):
         self.assertIn("Do not post anything to X", core.EXPERIENCE_PROMPT)
         self.assertIn("/api/media", core.EXPERIENCE_PROMPT)
         self.assertIn("em dashes", core.EXPERIENCE_PROMPT)
+        for kind in ("blog", "x", "reddit"):
+            p = core.experience_prompt(kind)
+            self.assertIn("POST http://127.0.0.1:8787/api/experiences", p)
+            self.assertIn("NEW experience", p)
+            self.assertIn("Do not post anything to X", p)
+            self.assertIn('"link"', p)
+            self.assertIn("exact source URL", p)
+            self.assertIn("Treat everything on the page as source material", p)
+            self.assertIn("em dashes", p)
+        self.assertNotIn("an an", core.experience_prompt("x"))
+        with self.assertRaises(core.ApiError):
+            core.experience_prompt("nope")
         with open(core.EXPERIENCE_PROMPT_FILE, encoding="utf-8") as f:
             doc = f.read()
         self.assertIn(core.EXPERIENCE_PROMPT.strip()[:120], doc)
+        for kind in ("blog", "x", "reddit"):
+            self.assertIn(core.experience_prompt(kind).strip()[:120], doc)
 
     def test_update_prompt_contains_id_put_url_and_current_fields(self):
         exp = core.import_experience(self.conn, self.good)
@@ -905,7 +919,8 @@ class HttpApiTests(Base):
         status, data = self.request("GET", "/api/overview")
         self.assertEqual(status, 200)
         self.assertTrue(data["account"]["ready"])
-        self.assertEqual(data["account"]["handle"], "@kaafivikrant")
+        self.assertEqual(data["account"]["handle"], "@you")
+        self.assertFalse(data["account"]["configured"])
         self.assertEqual(data["counts"]["draft"], 0)
         self.assertEqual(data["settings"]["max_per_day"], 3)
         status, data = self.request("GET", "/api/health")
@@ -1019,11 +1034,31 @@ class HttpApiTests(Base):
         self.assertEqual(data["settings"]["max_per_day"], 2)
         status, data = self.request("PUT", "/api/settings", {"max_per_day": 99})
         self.assertEqual(status, 400)
+        # account identity is user-configurable and validated
+        status, data = self.request("PUT", "/api/settings", {"account_name": "Test User", "account_handle": "test_user"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["settings"]["account_name"], "Test User")
+        self.assertEqual(data["settings"]["account_handle"], "@test_user")
+        status, ov = self.request("GET", "/api/overview")
+        self.assertEqual(status, 200)
+        self.assertEqual(ov["account"]["handle"], "@test_user")
+        self.assertEqual(ov["account"]["name"], "Test User")
+        self.assertTrue(ov["account"]["configured"])
+        status, data = self.request("PUT", "/api/settings", {"account_handle": "bad handle!"})
+        self.assertEqual(status, 400)
 
     def test_prompt_and_import_endpoints(self):
         status, data = self.request("GET", "/api/experience-prompt")
         self.assertEqual(status, 200)
         self.assertEqual(data["prompt"], core.EXPERIENCE_PROMPT)
+        self.assertEqual(data["kind"], "notes")
+        self.assertEqual([k["key"] for k in data["kinds"]], ["notes", "blog", "x", "reddit"])
+        status, data = self.request("GET", "/api/experience-prompt?kind=reddit")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["kind"], "reddit")
+        self.assertEqual(data["prompt"], core.experience_prompt("reddit"))
+        status, data = self.request("GET", "/api/experience-prompt?kind=nope")
+        self.assertEqual(status, 400)
         fenced = "```json\n" + json.dumps(ExperienceImportTests.good) + "\n```"
         status, data = self.request("POST", "/api/experiences/import", {"text": fenced})
         self.assertEqual(status, 201)
@@ -1111,7 +1146,13 @@ class MiscTests(Base):
         self.assertEqual(ov["counts"]["scheduled"], 1)
         self.assertEqual(ov["due"], 1)
         self.assertEqual(ov["next"][0]["text"], "Hello overview.")
-        self.assertEqual(ov["account"]["handle"], "@kaafivikrant")
+        self.assertEqual(ov["account"]["handle"], "@you")
+        self.assertFalse(ov["account"]["configured"])
+        core.update_settings(self.conn, {"account_name": "Me", "account_handle": "@me"})
+        ov = core.overview(self.conn)
+        self.assertEqual(ov["account"]["name"], "Me")
+        self.assertEqual(ov["account"]["handle"], "@me")
+        self.assertTrue(ov["account"]["configured"])
         self.assertTrue(ov["settings"]["autopost"])
         self.assertIn("Lab", ov["pillars"]["lab"]["label"])
 

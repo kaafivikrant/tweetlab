@@ -352,6 +352,8 @@ input[type="checkbox"] { width: auto; accent-color: var(--accent); transform: sc
 .tweetcard.threadpart { box-shadow: none; }
 .threadgap { height: 7px; border-left: 2px solid #2f3336; margin-left: 18px; }
 .promptbox { max-height: 46vh; overflow: auto; font-family: var(--mono); font-size: 12px; }
+.expkinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.expkinds .btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .meterline { display: flex; align-items: center; gap: 10px; margin: 12px 0 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .meterbar { flex: 1; height: 4px; border-radius: 0; background: var(--rule); overflow: hidden; }
 .meterfill { height: 100%; background: var(--ink); transition: width 0.15s; }
